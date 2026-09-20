@@ -10,7 +10,9 @@ Script **mJS** per Shelly Pro 2PM che gestisce la pompa di filtrazione di una pi
 
 - **Pompa di calore Mr. Smart** (Aquark/BSVillage) — segnale P1/P2 a 230V AC
 - **Centralina tControl 1** (Aqua Water Systems) — uscite PUMP 230V e LIGHT 230V
-- **Shelly Plus 2PM + Plus Add-on** — lettura sonda temperatura digitale (temperature 100)
+- **Sonda temperatura digitale** (`temperature:100`) — due varianti hardware supportate:
+  - `pompa_piscina.js`: sonda su un secondo dispositivo, Shelly Plus 2PM + Plus Add-on, letta via rete
+  - `pompa_piscina_pro.js`: sonda collegata direttamente al Pro 2PM tramite Shelly Pro Sensor Addon (firmware Pro 2PM >= 2.0), letta in locale — funziona anche senza rete/Internet
 - **Impianto fotovoltaico** — fasce orarie ottimizzate per consumo diurno
 
 ---
@@ -19,12 +21,19 @@ Script **mJS** per Shelly Pro 2PM che gestisce la pompa di filtrazione di una pi
 
 | File | Descrizione |
 |------|-------------|
-| `pompa_piscina.js` | Sorgente completo e commentato — modificare questo |
-| `pompa_piscina.min.js` | Versione minificata da caricare su Shelly (~16KB) |
-| `README.md` | Documentazione completa utente |
+| `pompa_piscina.js` | Sorgente completo e commentato, variante Plus 2PM in rete — modificare questo |
+| `pompa_piscina.min.js` | Versione minificata da caricare su Shelly (~24KB) |
+| `pompa_piscina_pro.js` | Variante hardware con sonda locale via Shelly Pro Sensor Addon (no Plus 2PM) — vedi sezione dedicata sotto |
+| `pompa_piscina_pro.min.js` | Versione minificata di `pompa_piscina_pro.js` (~22KB) |
+| `test.js` | Test suite di `pompa_piscina.js` |
+| `test_pro.js` | Test suite di `pompa_piscina_pro.js` |
+| `sonda_temperatura.js` | Script per Shelly Plus 2PM, invia la temperatura al Pro 2PM — usato solo dalla variante non-Pro |
+| `reset_shelly_pro.py` | Ripristina via RPC virtual components/KV/addon/script sul Pro 2PM dopo che un firmware update li ha cancellati — vedi README.md |
+| `README.md` | Documentazione completa utente (entrambe le varianti) |
 | `CLAUDE.md` | Questo file |
 
-> **Regola**: modificare sempre `pompa_piscina.js` e rigenerare il `.min.js`. Non editare il minificato direttamente.
+> **Regola**: modificare sempre il sorgente (`pompa_piscina.js` o `pompa_piscina_pro.js`) e rigenerare il `.min.js` corrispondente. Non editare i minificati direttamente.
+> Le due varianti condividono quasi tutta la logica (fasce orarie, stima meteo, calibrazione, modalità SCHEDULED, gerarchia di controllo). Se si modifica un comportamento comune a entrambe, valutare se applicare la stessa modifica anche all'altro file — sono mantenuti come sorgenti indipendenti, non generati l'uno dall'altro.
 
 ---
 
@@ -58,7 +67,7 @@ Modalità AUTO      →  fasce orarie + temperatura
 
 ---
 
-## KV Store (6 chiavi su 50 disponibili)
+## KV Store (7 chiavi su 50 disponibili)
 
 ```
 pt_ip      →  IP del Plus 2PM (stringa, es. "192.168.1.100")          [obbligatorio]
@@ -69,6 +78,7 @@ pt_cal     →  calibOffset appreso (float stringa, es. "-1.2") — aggiornato o
 pt_mode    →  modo fascia oraria attivo + timestamp Unix (es. "A9:1746969600") — scade dopo 24h
 pt_hourly  →  JSON array 24 slot (indice=ora, 0=nessun dato), medie orarie temperatura odierna — resettato a mezzanotte
 pt_day     →  giorno di riferimento di pt_hourly ("DD/MM") — usato dal client per verificare freschezza dei dati
+pt_sched   →  fasce orarie SCHEDULED: "H:MM-H:MM,H:MM-H:MM" (es. "9:00-11:30,15:00-17:00")
 ```
 
 Le chiavi pt_01..pt_12 (temperature mensili storiche) sono state rimosse nella versione corrente. Se presenti nel dispositivo da versioni precedenti, possono essere eliminate manualmente ma non interferiscono.
@@ -101,11 +111,13 @@ Coordinate lette dal KV store alle chiavi `pt_lat` e `pt_lon`. Se non configurat
 ## Virtual Components (Pro 2PM)
 
 ```
-enum:200    →  Modalità pompa: AUTO | ON | OFF | EXTERNAL  (default AUTO)
+enum:200    →  Modalità pompa: AUTO | ON | OFF | EXTERNAL | SCHEDULED  (default AUTO)
 number:200  →  temperatura sonda in ingresso (scrittura esterna via Number.Set — es. da automazione)
 text:200    →  temperatura acqua (sola lettura, aggiornato dallo script)
 text:201    →  condizioni meteo attuali (sola lettura)
 text:202    →  previsioni giorno successivo (sola lettura)
+text:203    →  runtime pompa oggi + kWh + ore minime fascia (sola lettura)
+text:204    →  stato modalita' SCHEDULED: "ON|OFF | <fasce raw>" (sola lettura)
 ```
 
 Firmware >= 1.7.5: gli ID sono per-tipo — `enum:200` e `text:200` coesistono senza conflitti. Sono sempre referenziati con il prefisso tipo (es. `"enum:200"`). L'API per scrivere il testo e' `Text.Set` (NON `VirtualComponent.Set`).
@@ -164,6 +176,8 @@ Stato runtime. Campi chiave:
 - `todayForecastTempMax` / `forecastTempMax` — max previsto oggi e domani (daily[0] e daily[1])
 - `calibOffset` — correzione additiva appresa quotidianamente, persiste su KV `pt_cal`
 - `activeScheduleMode` — modo fascia oraria attivo: "A1","A3","A6","A9","A13"; persiste su KV `pt_mode`
+- `scheduledSlots` — array di coppie [startMin, endMin] parsate da `pt_sched` al boot o al cambio modo
+- `scheduledSlotsRaw` — stringa grezza letta da KV `pt_sched` (es. "9:00-11:30,15:00-17:00")
 - `hourBuf` / `hourBufSum` / `hourBufLen` — buffer circolare ultime ~30 letture (media oraria scorrevole)
 - `readingInProgress` — flag per evitare fetch concorrenti
 - `todayHour` — ora corrente (-1=non inizializzata), usata per rilevare il cambio d'ora
@@ -201,15 +215,49 @@ Stato runtime. Campi chiave:
 | `saveCalibration()` | Salva calibOffset su KV (`pt_cal`) |
 | `loadScheduleMode(cb)` | Carica modo fascia oraria da KV (`pt_mode`), scadenza 24h |
 | `saveScheduleMode(mode)` | Salva modo + timestamp su KV (`pt_mode`) |
+| `parseTime(str)` | Converte "H:MM" o "H" in minuti dalla mezzanotte; -1 se non valido |
+| `parseScheduleSlots(str)` | Converte stringa "H:MM-H:MM,..." in array [[s,e],...]; voci non valide ignorate |
+| `loadScheduledSlots(cb)` | Carica e parsa le fasce SCHEDULED da KV (`pt_sched`) |
+| `evaluateScheduledMode()` | true se ora corrente cade in una delle fasce `STATE.scheduledSlots` |
+| `updateScheduledStatusComponent()` | Scrive su text:204: "ON/OFF | <fasce raw>" |
 | `checkHourChange()` | Rileva cambio d'ora, salva media ora completata in `STATE.hourlyAvgs`, chiama `saveHourlyData()` |
 | `saveHourlyData()` | Salva `pt_day` ("DD/MM") e `pt_hourly` (JSON array 24 slot) su KV |
 | `loadHourlyData(cb)` | All'avvio: legge `pt_day` e, se corrisponde a oggi, ripristina `STATE.hourlyAvgs` da `pt_hourly` |
+
+> Tabella riferita a `pompa_piscina.js` (variante Plus 2PM in rete). Vedi sotto per le differenze della variante `pompa_piscina_pro.js`.
+
+---
+
+## Variante `pompa_piscina_pro.js` (Shelly Pro Sensor Addon)
+
+Variante hardware descritta in dettaglio nel [README.md](README.md#variante-hardware-shelly-pro-sensor-addon).
+Condivide tutta la logica di `pompa_piscina.js` (CONFIG/STATE, gerarchia di controllo, fasce
+orarie, stima meteo, calibrazione, SCHEDULED, virtual components `enum:200`/`text:200-204`) tranne
+la lettura della temperatura, che è locale invece che via rete:
+
+| Aspetto | `pompa_piscina.js` | `pompa_piscina_pro.js` |
+|---|---|---|
+| Funzione di lettura | `fetchTemperatureOnce/WithRetry`, `fetchTemperature`, `bootstrapTemperature` (HTTP async con retry) | `readLocalTemperature()` (sincrona, `Shelly.getComponentStatus("temperature:100")`) |
+| Stato rimosso | — | `plusDeviceIP`, `lastSondaTime`, `readingInProgress` (non più necessari) |
+| CONFIG rimossa | — | `plusDevicePort`, `sondaInputID`, `kvIPKey` |
+| KV rimossa | — | `pt_ip` (`loadKVIP` non esiste) |
+| Virtual component rimosso | — | `number:200` (nessun handler `event.component === "number:200"`) |
+| Timer sonda | poll 30s + fallback HTTP se nessun evento sonda da >1h | poll 30s, sempre lettura locale diretta (nessun evento esterno da attendere) |
+
+Se si modifica una funzione **condivisa** (es. `shouldPumpRunBySchedule`, `estimateWaterTemp`,
+`evaluatePump`, gestione SCHEDULED/antigelo/override), applicare la stessa modifica a entrambi i
+file e far passare sia `test.js` che `test_pro.js`.
+
+### Cambiare il sensore di temperatura (variante Pro)
+Modificare `CONFIG.tempSensorID` in `pompa_piscina_pro.js` (default `100`, corrisponde a
+`temperature:100`). Se si collegano più sonde all'addon, gli ID successivi sono nel range
+100-199 (vedi [API Pro Sensor Addon](https://shelly-api-docs.shelly.cloud/gen2/Addons/ShellyProSensorAddon/)).
 
 ---
 
 ## Limitazioni note della piattaforma Shelly mJS
 
-- **Memoria script**: 25KB totali (codice + runtime) — script minificato è ~16KB
+- **Memoria script**: 25KB totali (codice + runtime) — `pompa_piscina.min.js` è ~24KB, `pompa_piscina_pro.min.js` è ~22KB (più margine, meno codice per via dell'assenza della logica HTTP di retry)
 - **KV store**: max 50 chiavi, chiave max 42 char, valore max 253 char
 - **Script concorrenti**: max 3 in esecuzione simultanea
 - **Timer concorrenti**: nessun limite documentato ma usare con parsimonia
@@ -229,7 +277,14 @@ cd pool-controller-server
 node test.js
 ```
 
-Tutti i test devono passare prima di rigenerare il `.min.js` o fare commit. Ogni nuova feature o comportamento modificato deve essere coperto da almeno un test in `test.js`. Se si aggiunge logica non coperta dai test esistenti, aggiungere i casi corrispondenti prima di considerare la modifica completa.
+**Dopo ogni modifica a `pompa_piscina_pro.js` eseguire sempre:**
+
+```bash
+cd pool-controller-server
+node test_pro.js
+```
+
+Tutti i test devono passare prima di rigenerare il `.min.js` o fare commit. Ogni nuova feature o comportamento modificato deve essere coperto da almeno un test nel file di test corrispondente. Se si aggiunge logica non coperta dai test esistenti, aggiungere i casi corrispondenti prima di considerare la modifica completa. Se la modifica riguarda logica condivisa (fasce orarie, calibrazione, SCHEDULED, gerarchia di controllo), applicarla e testarla su entrambi i file.
 
 ---
 
@@ -238,8 +293,8 @@ Tutti i test devono passare prima di rigenerare il `.min.js` o fare commit. Ogni
 ### Aggiungere una nuova fascia oraria
 Modificare `shouldPumpRunBySchedule()` in `pompa_piscina.js` mantenendo le stesse ore totali per ogni banda di temperatura. Verificare che nessuna fascia inizi prima delle 08:00 o finisca dopo le 22:00.
 
-### Cambiare il dispositivo temperatura
-Modificare `CONFIG.plusDevicePort` e `CONFIG.tempSensorID`. L'API deve rispondere con un JSON contenente `tC` (temperatura in Celsius).
+### Cambiare il dispositivo temperatura (`pompa_piscina.js`)
+Modificare `CONFIG.plusDevicePort` e `CONFIG.tempSensorID`. L'API deve rispondere con un JSON contenente `tC` (temperatura in Celsius). Per la variante Pro Sensor Addon vedi la sezione dedicata sopra.
 
 ### Cambiare la fonte meteo
 Modificare `fetchAmbientTemp()` e il parsing della risposta. Il campo atteso è `data.current.temperature_2m` (Open-Meteo). Adattare se si usa un'altra API.
@@ -249,6 +304,9 @@ Modificare `CONFIG.waterTempFactor` e `CONFIG.waterTempOffset` in base alle misu
 
 ### Aggiungere notifiche
 Aggiungere chiamate HTTP.GET/POST in `evaluatePump()` nei punti di transizione di stato. Predisporre un flag in STATE per evitare notifiche duplicate.
+
+### Virtual components dichiarati nell'header `@meta` dello script (firmware 2.0.0-beta3+)
+Il changelog Shelly (voce "Scripting: Allow scripts to declare virtual components in their `@meta` header") introduce la possibilità di dichiarare i virtual component in un commento header dello script invece di crearli manualmente da app/API (`Virtual.Add`). Al momento (firmware 2.0 ancora in beta) la sintassi non è documentata nelle pagine pubbliche di `shelly-api-docs.shelly.cloud` (Script Overview, Language Reference, Dynamic Components/Virtual) — non adottarla finché non è documentata e stabile, per evitare di dipendere da una sintassi che potrebbe cambiare. Se in futuro si documenta, valutare la migrazione dei virtual component `enum:200`/`text:200-204` dichiarandoli nell'header di `pompa_piscina.js`/`pompa_piscina_pro.js`, così da non richiederne più la creazione manuale via app durante l'installazione (passi 2 delle procedure di installazione in README.md).
 
 ### Rigenerare il file minificato
 ```bash

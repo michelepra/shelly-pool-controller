@@ -16,6 +16,7 @@ Controllo automatico della pompa piscina tramite **Shelly Pro 2PM**, con stima d
 - [Virtual Components](#virtual-components)
 - [Installazione](#installazione)
 - [Manutenzione](#manutenzione)
+- [Variante hardware: Shelly Pro Sensor Addon](#variante-hardware-shelly-pro-sensor-addon)
 
 ---
 
@@ -346,7 +347,7 @@ Aggiornato ogni 60 secondi con il consuntivo della giornata in corso:
 
 ```
 1. Pro 2PM — SW1 → modalità Detached
-2. Pro 2PM — Creare Virtual Components: enum:200, number:200, text:200, text:201, text:202, text:203
+2. Pro 2PM — Creare Virtual Components: enum:200, number:200, text:200, text:201, text:202, text:203, text:204
 3. Pro 2PM — KV Store: pt_ip = <IP Plus 2PM>
                pt_lat = <latitudine>
                pt_lon = <longitudine>
@@ -433,6 +434,176 @@ Per una calibrazione manuale:
 ```bash
 curl -X POST -d '{"id":1,"method":"KVS.Set","params":{"key":"pt_cal","value":"2.5"}}' http://<IP-PRO-2PM>/rpc
 ```
+
+---
+
+## Variante hardware: Shelly Pro Sensor Addon
+
+`pompa_piscina_pro.js` è una variante di `pompa_piscina.js` per una configurazione hardware
+diversa: la sonda temperatura non è più collegata a un secondo dispositivo (Shelly Plus 2PM) in
+rete, ma direttamente al **Shelly Pro 2PM** tramite lo **Shelly Pro Sensor Addon**. Tutta
+l'elettronica di controllo risiede quindi su un solo dispositivo, che continua a funzionare anche
+con il router spento o senza connessione Internet (l'unica funzione che richiede la rete è la
+stima meteo di fallback via Open-Meteo).
+
+### Perché cambiare
+
+| | `pompa_piscina.js` (Plus 2PM in rete) | `pompa_piscina_pro.js` (Pro Sensor Addon) |
+|---|---|---|
+| Sonda collegata a | Shelly Plus 2PM (dispositivo separato) | Shelly Pro 2PM (stesso dispositivo, via addon) |
+| Trasmissione lettura | HTTP LAN, script `sonda_temperatura.js` sul Plus 2PM, con retry | Lettura locale sincrona (`Shelly.getComponentStatus`), nessuna rete |
+| Dipendenza dalla rete locale | Sì — se il Plus 2PM non risponde, si passa alla stima meteo | No — la sonda funziona anche a router spento |
+| KV richiesti | `pt_ip`, `pt_lat`, `pt_lon` | `pt_lat`, `pt_lon` (niente `pt_ip`) |
+| Virtual component `number:200` (temp. sonda in ingresso) | Sì, scritto da `sonda_temperatura.js` | Non esiste |
+| Firmware Pro 2PM richiesto | >= 1.7.5 | >= 2.0 (supporto Addon) |
+| Dispositivi coinvolti | 2 (Pro 2PM + Plus 2PM) | 1 (solo Pro 2PM), il Plus 2PM può restare per altri usi (audio, luce esterna) |
+
+### Prerequisiti hardware
+
+- **Shelly Pro 2PM** con firmware **>= 2.0** (il supporto per l'Addon è stato introdotto in questa
+  major version — vedi [changelog Shelly](https://shelly-api-docs.shelly.cloud/gen2/changelog/)).
+  Aggiornare da Settings → Firmware Update prima di procedere: l'aggiornamento 1.x → 2.x va
+  applicato con il dispositivo alimentato e stabile, e comporta un riavvio.
+- **Shelly Pro Sensor Addon** ([documentazione API](https://shelly-api-docs.shelly.cloud/gen2/Addons/ShellyProSensorAddon/))
+  agganciato fisicamente al Pro 2PM.
+- **Sonda digitale DS18B20** collegata all'addon via OneWire (stesso tipo di sonda già in uso).
+
+### Configurazione dell'Addon
+
+1. Abilitare l'addon (richiede riavvio del dispositivo):
+   ```bash
+   curl -X POST -d '{"id":1,"method":"Sys.SetConfig","params":{"config":{"device":{"addon_type":"sensor"}}}}' http://<IP-PRO-2PM>/rpc
+   ```
+   Oppure da web UI: **Settings → Add-on → Sensor**.
+2. Dopo il riavvio, collegare la sonda al componente `temperature:100`:
+   da web UI **Settings → Add-on**, oppure via API `SensorAddon.AddPeripheral` /
+   `SensorAddon.OneWireScan` per individuare l'indirizzo OneWire del DS18B20.
+3. Verificare la lettura:
+   ```bash
+   curl "http://<IP-PRO-2PM>/rpc/Temperature.GetStatus?id=100"
+   ```
+
+> Non serve più assegnare un IP fisso a un secondo dispositivo per la sonda: `pompa_piscina_pro.js`
+> legge `temperature:100` in locale, senza IP né KV `pt_ip`.
+
+### Differenze funzionali interne
+
+- Rimossa tutta la logica di lettura HTTP con retry (`fetchTemperatureOnce`,
+  `fetchTemperatureWithRetry`, `bootstrapTemperature`, `readingInProgress`, `lastSondaTime`),
+  sostituita dalla funzione `readLocalTemperature()`: una singola `Shelly.getComponentStatus("temperature:100")`
+  sincrona, richiamata ogni `CONFIG.tempReadInterval` (30s di default) dallo stesso timer che
+  aggiorna anche `checkDateChange()`/`checkHourChange()`.
+- Rimosso il virtual component `number:200` e il relativo handler: non serve più perché non c'è
+  più un dispositivo esterno che "spinge" la temperatura via `Number.Set`.
+- Rimossa la chiave KV `pt_ip` e la funzione `loadKVIP`.
+- Tutto il resto (gerarchia di controllo, fasce orarie, stima meteo, calibrazione, modalità
+  SCHEDULED, virtual components `enum:200`/`text:200-204`, struttura KV rimanente) è **identico**
+  a `pompa_piscina.js`.
+- Lo script `sonda_temperatura.js` non serve più e va disattivato/rimosso dal Plus 2PM (se questo
+  resta installato per altri usi, come audio o luce esterna, il resto del suo script può restare).
+
+### Installazione rapida
+
+```
+1. Pro 2PM — Aggiornare firmware a >= 2.0
+2. Pro 2PM — Abilitare l'Addon (Sys.SetConfig device.addon_type=sensor) e riavviare
+3. Pro 2PM — Collegare la sonda DS18B20 al componente temperature:100
+4. Pro 2PM — SW1 → modalità Detached (come per la variante originale)
+5. Pro 2PM — Creare Virtual Components: enum:200, text:200, text:201, text:202, text:203, text:204
+              (NON creare number:200: non è più usato)
+6. Pro 2PM — KV Store: pt_lat = <latitudine>
+              pt_lon = <longitudine>
+              (NON impostare pt_ip: non è più usato)
+7. Pro 2PM — Caricare pompa_piscina_pro.min.js, abilitare Run on startup
+8. (opzionale) Plus 2PM — fermare/rimuovere lo script sonda_temperatura.js se non serve più
+```
+
+### Test
+
+```bash
+cd pool-controller-server
+node test_pro.js
+```
+
+`test_pro.js` copre la stessa matrice di scenari di `test.js` (gerarchia di priorità, fasce
+orarie, antigelo, override manuale, modalità SCHEDULED, calibrazione, virtual components), con il
+mock di `Shelly.getComponentStatus("temperature:100")` al posto del mock HTTP `Temperature.GetStatus`.
+
+### Rigenerare il minificato
+
+```bash
+python3 -c "
+import rjsmin
+with open('pompa_piscina_pro.js') as f: src = f.read()
+with open('pompa_piscina_pro.min.js', 'w') as f: f.write(rjsmin.jsmin(src))
+"
+```
+
+### Ripristino dopo perdita configurazione (`reset_shelly_pro.py`)
+
+Un aggiornamento firmware del Pro 2PM (es. per abilitare il Sensor Addon) può
+cancellare virtual components, KV store e configurazione dell'addon pur
+lasciando il dispositivo raggiungibile allo stesso IP. `reset_shelly_pro.py`
+automatizza via RPC tutti i passi della procedura rapida sopra (tranne
+l'associazione fisica della sonda all'addon, che resta manuale via web UI
+perché l'API `SensorAddon.*` è beta e non documentata in modo stabile):
+
+```bash
+cd pool-controller-server
+python3 reset_shelly_pro.py --ip 192.168.100.185 --lat 45.40 --lon 11.87
+```
+
+Esegue, in ordine: verifica firmware, abilitazione addon (+ riavvio se
+necessario), verifica/associazione della sonda (la pausa manuale scatta solo
+se `temperature:100` non risponde già), SW1 → Detached, ricreazione dei
+virtual components `enum:200`/`text:200-204`, ricreazione delle chiavi KV
+`pt_lat`/`pt_lon`, caricamento e avvio di `pompa_piscina_pro.min.js`. Ogni
+passo è saltabile con `--skip-addon`, `--skip-probe`, `--skip-switch`,
+`--skip-vc`, `--skip-kv`, `--skip-script`. Nessuna dipendenza esterna oltre
+a Python 3 standard library.
+
+Lo script è **idempotente**: rieseguirlo su un dispositivo già configurato
+non crea duplicati (i virtual component esistenti vengono saltati, lo script
+Shelly esistente viene sovrascritto e riavviato).
+
+> Note operative:
+> - `in_mode: detached` richiede un `initial_state` compatibile: il firmware
+>   rifiuta la combinazione con il default `match_input` (errore -103). Lo
+>   script imposta `initial_state: "off"` (stato sicuro: la logica rivaluta
+>   la gerarchia di controllo all'avvio).
+> - Se sul dispositivo restano virtual component residui di una
+>   configurazione precedente con ID diversi da quelli attesi (200-204), lo
+>   script lo segnala a video invece di procedere alla cieca.
+
+### Porting del client (pool-controller-client)
+
+**Buona notizia: con questa variante, l'app Flutter non richiede alcuna modifica al codice.**
+
+`pool-controller-client` legge lo stato piscina esclusivamente tramite i virtual components e le
+chiavi KV del Pro 2PM (`shelly_service.dart`: `text:200`-`text:203`, `enum:200`, KV `pt_mode`,
+`pt_lat`, `pt_lon`, `pt_hourly`, `pt_day`, `pt_sched`) — tutti identici tra `pompa_piscina.js` e
+`pompa_piscina_pro.js`. Il client non legge mai `pt_ip` né `number:200`: quei due elementi erano
+interni al collegamento Pro↔Plus e non sono mai stati esposti all'app.
+
+Il Shelly Plus 2PM continua a essere usato dal client per **audio, luce esterna e le sonde
+`temperature:101`/`temperature:102`** (locale tecnico/ambiente) — funzioni indipendenti dalla
+sonda piscina e non toccate da questa migrazione. Se si passa alla variante Pro Sensor Addon:
+
+1. **Nessuna modifica di codice richiesta** in `shelly_service.dart`, `pool_status.dart`,
+   `settings_service.dart` o nei widget di dashboard — continuano a funzionare invariati.
+2. Se il Plus 2PM viene **dismesso completamente** (nessun uso residuo per audio/luce esterna),
+   aggiornare `pool-controller-client/README.md` e `SETUP.md` rimuovendo i riferimenti a
+   `SHELLY_PLUS2PM_LOCAL_URL`/`SHELLY_PLUS2PM_DEVICE_ID` e alla tabella "Integrazioni hardware"
+   che descrive il Plus 2PM. Se invece resta per audio/luce esterna, nessuna modifica è
+   necessaria: solo il suo ruolo di sensore piscina (`sonda_temperatura.js`) scompare.
+3. Consigliato solo come miglioria opzionale, non come requisito: nella UI di setup si potrebbe
+   aggiungere una nota che informa l'utente che con la variante Pro Sensor Addon il sistema
+   pompa/temperatura piscina funziona anche a router spento — utile per spiegare eventuali
+   letture "congelate" durante un'interruzione di rete quando invece si usa ancora la variante
+   Plus 2PM.
+
+In sintesi: il porting client è un'operazione hardware+script lato Shelly, non un porting di
+codice Flutter.
 
 ---
 

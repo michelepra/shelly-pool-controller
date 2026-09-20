@@ -181,15 +181,18 @@ function createSim(opts) {
     prints,  switchCalls, textCalls, kvSets, kv, timers,
     opts,    // esposto per modificare unixtime, pumpMode ecc. tra una chiamata e l'altra
     // funzioni direttamente accessibili (dichiarazioni function)
-    getModeFromTemp:         (t)       => ctx.getModeFromTemp(t),
-    shouldPumpRunBySchedule: (h, t)    => ctx.shouldPumpRunBySchedule(h, t),
-    evaluatePump:            ()        => ctx.evaluatePump(),
-    checkDateChange:         ()        => ctx.checkDateChange(),
-    fetchTemperature:        ()        => ctx.fetchTemperature(),
-    getEffectiveTemp:        ()        => ctx.getEffectiveTemp(),
-    updateDailyStats:        (t)       => ctx.updateDailyStats(t),
-    updateScheduleComponent: ()        => ctx.updateScheduleComponent(),
-    setPump:                 (on, src) => ctx.setPump(on, src),
+    getModeFromTemp:            (t)       => ctx.getModeFromTemp(t),
+    shouldPumpRunBySchedule:    (h, t)    => ctx.shouldPumpRunBySchedule(h, t),
+    parseTime:                  (s)       => ctx.parseTime(s),
+    parseScheduleSlots:         (s)       => ctx.parseScheduleSlots(s),
+    evaluateScheduledMode:      ()        => ctx.evaluateScheduledMode(),
+    evaluatePump:               ()        => ctx.evaluatePump(),
+    checkDateChange:            ()        => ctx.checkDateChange(),
+    fetchTemperature:           ()        => ctx.fetchTemperature(),
+    getEffectiveTemp:           ()        => ctx.getEffectiveTemp(),
+    updateDailyStats:           (t)       => ctx.updateDailyStats(t),
+    updateScheduleComponent:    ()        => ctx.updateScheduleComponent(),
+    setPump:                    (on, src) => ctx.setPump(on, src),
     fireEvent,
     fireOneShots,
   };
@@ -912,6 +915,174 @@ test('text:203: ore minime -- se modalita\' non ancora determinata', () => {
   const vc  = sim.textCalls.filter(t => t.id === 203);
   const val = vc[vc.length - 1].value;
   ok(val.endsWith('--'), 'ore minime -- senza modo: ' + val);
+});
+
+// ─── parseTime ───────────────────────────────────────────────────────────────
+console.log(B + '\nparseTime\n' + X);
+
+test('parseTime: formato H:MM standard', () => {
+  const sim = createSim({ kv: {} });
+  eq(sim.parseTime('9:00'),  9 * 60,       '9:00 = 540');
+  eq(sim.parseTime('11:30'), 11 * 60 + 30, '11:30 = 690');
+  eq(sim.parseTime('0:00'),  0,            '0:00 = 0');
+  eq(sim.parseTime('23:59'), 23 * 60 + 59, '23:59 = 1439');
+});
+
+test('parseTime: formato HH:MM con zero iniziale', () => {
+  const sim = createSim({ kv: {} });
+  eq(sim.parseTime('09:00'), 9 * 60,  '09:00 = 540');
+  eq(sim.parseTime('15:30'), 15 * 60 + 30, '15:30 = 930');
+});
+
+test('parseTime: solo ore senza minuti', () => {
+  const sim = createSim({ kv: {} });
+  eq(sim.parseTime('9'),  9 * 60,  '"9" = 540');
+  eq(sim.parseTime('17'), 17 * 60, '"17" = 1020');
+});
+
+test('parseTime: spazi attorno ignorati', () => {
+  const sim = createSim({ kv: {} });
+  eq(sim.parseTime(' 9:00 '),  9 * 60,       'spazi attorno');
+  eq(sim.parseTime('  11:30'), 11 * 60 + 30, 'spazi a sinistra');
+});
+
+test('parseTime: valori fuori range restituiscono -1', () => {
+  const sim = createSim({ kv: {} });
+  eq(sim.parseTime('24:00'), -1, 'ora 24 non valida');
+  eq(sim.parseTime('9:60'),  -1, 'minuti 60 non validi');
+  eq(sim.parseTime('-1:00'), -1, 'ora negativa');
+  eq(sim.parseTime('abc'),   -1, 'stringa non numerica');
+  eq(sim.parseTime(''),      -1, 'stringa vuota');
+});
+
+// ─── parseScheduleSlots ──────────────────────────────────────────────────────
+console.log(B + '\nparseScheduleSlots\n' + X);
+
+test('parseScheduleSlots: stringa vuota restituisce array vuoto', () => {
+  const sim = createSim({ kv: {} });
+  eq(sim.parseScheduleSlots('').length,    0, 'stringa vuota');
+  eq(sim.parseScheduleSlots(null).length,  0, 'null');
+});
+
+test('parseScheduleSlots: singola fascia', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots('9:00-11:30');
+  eq(slots.length,  1,   '1 fascia');
+  eq(slots[0][0], 540,   'inizio 9:00 = 540');
+  eq(slots[0][1], 690,   'fine 11:30 = 690');
+});
+
+test('parseScheduleSlots: piu\' fasce separate da virgola', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots('9:00-11:30,15:00-17:00');
+  eq(slots.length,    2,    '2 fasce');
+  eq(slots[0][0],   540,   'prima inizio');
+  eq(slots[0][1],   690,   'prima fine');
+  eq(slots[1][0],   900,   'seconda inizio');
+  eq(slots[1][1],  1020,   'seconda fine');
+});
+
+test('parseScheduleSlots: spazi facoltativi tollerati', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots(' 9:00 - 11:30 , 15:00 - 17:00 ');
+  eq(slots.length, 2, '2 fasce nonostante spazi');
+  eq(slots[0][0], 540, 'prima inizio con spazi');
+  eq(slots[1][1], 1020, 'seconda fine con spazi');
+});
+
+test('parseScheduleSlots: formato ore senza minuti', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots('9-11,15-17');
+  eq(slots.length, 2,   '2 fasce');
+  eq(slots[0][0], 540,  '9 = 540');
+  eq(slots[0][1], 660,  '11 = 660');
+});
+
+test('parseScheduleSlots: fascia con fine <= inizio ignorata', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots('11:00-9:00,15:00-17:00');
+  eq(slots.length, 1,  'fascia inversa ignorata, rimane 1');
+  eq(slots[0][0], 900, 'solo la fascia valida');
+});
+
+test('parseScheduleSlots: voce malformata ignorata, le altre passano', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots('9:00-11:00,foobar,15:00-17:00');
+  eq(slots.length, 2, 'voce malformata ignorata');
+  eq(slots[0][0], 540, 'prima fascia ok');
+  eq(slots[1][0], 900, 'terza fascia ok');
+});
+
+test('parseScheduleSlots: orari non validi ignorati', () => {
+  const sim   = createSim({ kv: {} });
+  const slots = sim.parseScheduleSlots('25:00-26:00,9:00-11:00');
+  eq(slots.length, 1,  'orario non valido ignorato');
+  eq(slots[0][0], 540, 'fascia valida presente');
+});
+
+// ─── Pompa modalita' SCHEDULED ───────────────────────────────────────────────
+console.log(B + '\nPompa modalita\' SCHEDULED\n' + X);
+
+test('SCHEDULED: pompa ON se ora corrente e\' in una fascia', () => {
+  const sim = createSim({ kv: {}, pumpMode: 'SCHEDULED', unixtime: unixtimeForHour(10) });
+  sim.STATE.currentMode      = 'SCHEDULED';
+  sim.STATE.scheduledSlots   = [[9 * 60, 13 * 60]];  // 9:00-13:00
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === true, 'pompa ON alle 10:xx in fascia 9-13');
+});
+
+test('SCHEDULED: pompa OFF fuori da tutte le fasce', () => {
+  const sim = createSim({ kv: {}, pumpMode: 'SCHEDULED', unixtime: unixtimeForHour(10) });
+  sim.STATE.currentMode      = 'SCHEDULED';
+  sim.STATE.scheduledSlots   = [[15 * 60, 17 * 60]];  // 15:00-17:00
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === false, 'pompa OFF alle 10:xx fuori fascia 15-17');
+});
+
+test('SCHEDULED: pompa OFF senza fasce configurate', () => {
+  const sim = createSim({ kv: {}, pumpMode: 'SCHEDULED' });
+  sim.STATE.currentMode    = 'SCHEDULED';
+  sim.STATE.scheduledSlots = [];
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === false, 'nessuna fascia = pompa OFF');
+});
+
+test('SCHEDULED: piu\' fasce, soddisfatta la seconda', () => {
+  const sim = createSim({ kv: {}, pumpMode: 'SCHEDULED', unixtime: unixtimeForHour(16) });
+  sim.STATE.currentMode      = 'SCHEDULED';
+  sim.STATE.scheduledSlots   = [[9 * 60, 11 * 60], [15 * 60, 17 * 60]];
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === true, 'pompa ON alle 16:xx in seconda fascia 15-17');
+});
+
+test('SCHEDULED: SW1 attivo prioritario sulle fasce', () => {
+  const sim = createSim({ kv: {}, pumpMode: 'SCHEDULED', unixtime: unixtimeForHour(10) });
+  sim.STATE.currentMode      = 'SCHEDULED';
+  sim.STATE.scheduledSlots   = [];  // nessuna fascia
+  sim.STATE.hwActive         = true;
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === true,  'pompa ON per SW1');
+  has(sim.prints, 'hardware SW1', 'sorgente: hardware SW1');
+});
+
+test('Boot SCHEDULED: fasce caricate da KV pt_sched', () => {
+  const sim = createSim({ kv: { 'pt_sched': '9:00-11:00,15:00-17:00' }, pumpMode: 'SCHEDULED' });
+  eq(sim.STATE.scheduledSlots.length,  2,   '2 fasce caricate al boot');
+  eq(sim.STATE.scheduledSlotsRaw, '9:00-11:00,15:00-17:00', 'raw preservata');
+  has(sim.prints, 'Sched: 2 fasce caricate', 'log caricamento');
+});
+
+test('Boot SCHEDULED: KV mancante, fasce vuote', () => {
+  const sim = createSim({ kv: {}, pumpMode: 'SCHEDULED' });
+  eq(sim.STATE.scheduledSlots.length,  0, 'nessuna fascia se KV mancante');
+  has(sim.prints, 'Sched: nessuna fascia', 'log KV mancante');
+});
+
+test('Cambio a SCHEDULED: ricarica fasce da KV', () => {
+  const sim = createSim({ kv: { 'pt_sched': '8:00-10:00' } });
+  sim.kv['pt_sched'] = '9:00-11:00,14:00-16:00';
+  sim.fireEvent({ component: 'enum:200', delta: { value: 'SCHEDULED' } });
+  eq(sim.STATE.scheduledSlots.length, 2, 'fasce ricaricate dopo cambio modo');
 });
 
 // ─── RIEPILOGO ────────────────────────────────────────────────────────────────
