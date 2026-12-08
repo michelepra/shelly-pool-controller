@@ -63,7 +63,7 @@ let CONFIG = {
   tempSensorID: 100,
   tempReadInterval: 30000,        // lettura sensore acqua ogni 30 sec
   pumpCheckInterval: 60000,       // ciclo controllo ogni 60 sec
-  maxTempAge: 3600,               // eta' max lettura sensore valida (sec)
+  maxTempAge: 7200,               // eta' max lettura sensore valida (sec); oltre si usa la stima meteo
   enumID: 200,                    // ID Virtual Component modalita'
   textID: 200,                    // ID Virtual Component temperatura acqua
   currentMeteoID: 201,            // ID Virtual Component condizioni meteo attuali
@@ -71,7 +71,8 @@ let CONFIG = {
   scheduleID: 203,                // ID Virtual Component modalita' fascia oraria e ore pompa
   switchID: 0,                    // ID rele' pompa
   antifreezeTempC: 3,             // soglia antigelo
-  antifreezeDuration: 300000,     // durata antigelo 5 minuti (ms)
+  antifreezeDuration: 300000,     // durata ciclo antigelo 5 minuti (ms)
+  antifreezeInterval: 3600000,    // un ciclo antigelo ogni ora (ms, dall'avvio del ciclo precedente)
   kvExtOffKey: "ext_off",         // chiave KV per blocco EXTERNAL da app
   kvLatKey: "pt_lat",             // chiave KV latitudine
   kvLonKey: "pt_lon",             // chiave KV longitudine
@@ -133,8 +134,8 @@ let STATE = {
   energyStartWh: 0,           // Wh letti dal PM a inizio giornata (base per calcolo delta)
   manualOverride: null,       // "on"/"off" = override manuale in AUTO; null = nessun override
   overridePhase: 0,           // 0 = in attesa che lo schedule cambi, 1 = ha cambiato, aspetto il ritorno
-  antifreezeActive: false,
-  antifreezeTimer: null,
+  antifreezeLastStart: 0,     // timestamp (ms) avvio ultimo ciclo antigelo; 0 = mai
+  antifreezeTimer: null,      // timer fine ciclo antigelo; != null = ciclo in corso
   scheduledSlots:    [],   // array di coppie [startMin, endMin] parsate da pt_sched
   scheduledSlotsRaw: "",   // stringa grezza dal KV (es. "9:00-11:30,15:00-17:00")
   ready: false,
@@ -652,22 +653,11 @@ function readLocalTemperature() {
 }
 
 function getEffectiveTemp() {
-  let ageSeconds = (Date.now() - STATE.lastTempTime) / 1000;
-
-  if (STATE.lastTemp !== null && ageSeconds < CONFIG.maxTempAge) {
+  // Letture sensore piu' vecchie di maxTempAge non sono affidabili: si passa alla stima meteo.
+  // todayCurrentTemp/todayMaxTemp derivano dalle stesse letture (mai piu' recenti di lastTemp)
+  // e quindi non sono un fallback valido.
+  if (STATE.lastTemp !== null && Date.now() - STATE.lastTempTime < CONFIG.maxTempAge * 1000) {
     return STATE.lastTemp;
-  }
-  if (STATE.lastTemp !== null) {
-    print("Temp fallback: ultima nota " + STATE.lastTemp);
-    return STATE.lastTemp;
-  }
-  if (STATE.todayCurrentTemp !== null) {
-    print("Temp fallback: corrente " + STATE.todayCurrentTemp);
-    return STATE.todayCurrentTemp;
-  }
-  if (STATE.todayMaxTemp !== null) {
-    print("Temp fallback: massimo odierno " + STATE.todayMaxTemp);
-    return STATE.todayMaxTemp;
   }
   let est = estimateWaterTemp();
   if (est !== null) {
@@ -679,26 +669,24 @@ function getEffectiveTemp() {
 }
 
 // ─── ANTIGELO ─────────────────────────────────────────────────────────────────
+// Con temp <= antifreezeTempC: pompa ON per antifreezeDuration ogni antifreezeInterval.
+// Durante la pausa (return false) decide la modalita' corrente (ON/OFF/AUTO/...).
 
 function checkAntifreeze(temp) {
-  if (temp > CONFIG.antifreezeTempC) {
-    STATE.antifreezeActive = false;
-    return false;
-  }
-  if (!STATE.antifreezeActive) {
-    print("ANTIGELO: " + temp + " pompa ON per 5 minuti");
-    STATE.antifreezeActive = true;
-    setPump(true, "antigelo");
-    if (STATE.antifreezeTimer !== null) Timer.clear(STATE.antifreezeTimer);
-    STATE.antifreezeTimer = Timer.set(
-      CONFIG.antifreezeDuration, false, function() {
-        STATE.antifreezeActive = false;
-        STATE.antifreezeTimer = null;
-        print("ANTIGELO: ciclo completato");
-        evaluatePump();
-      }
-    );
-  }
+  // Ciclo in corso: completa sempre i 5 minuti, anche se la temperatura e' risalita
+  if (STATE.antifreezeTimer !== null) return true;
+  if (temp > CONFIG.antifreezeTempC) return false;
+  if (Date.now() - STATE.antifreezeLastStart < CONFIG.antifreezeInterval) return false;
+  print("ANTIGELO: " + temp + " pompa ON per 5 minuti");
+  STATE.antifreezeLastStart = Date.now();
+  setPump(true, "antigelo");
+  STATE.antifreezeTimer = Timer.set(
+    CONFIG.antifreezeDuration, false, function() {
+      STATE.antifreezeTimer = null;
+      print("ANTIGELO: ciclo completato, prossimo tra 55 minuti");
+      evaluatePump();
+    }
+  );
   return true;
 }
 

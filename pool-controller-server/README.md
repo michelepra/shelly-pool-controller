@@ -182,6 +182,8 @@ Caricare lo script sul Plus 2PM → **Scripts** → **Create script**:
 
 > **Sicurezza pdc**: SW1 è sempre prioritario anche in modalità OFF. Se la pompa di calore richiede acqua tramite P2, la pompa si avvia indipendentemente dalla modalità impostata, proteggendo il compressore dal surriscaldamento.
 
+> **Antigelo**: con temperatura effettiva ≤ 3°C la pompa resta accesa 5 minuti (anche in modalità OFF), poi nei 55 minuti successivi decide la modalità corrente (es. OFF → spenta, ON → accesa). Il ciclo successivo parte un'ora dopo l'avvio del precedente. Un ciclo avviato dura sempre 5 minuti, anche se nel frattempo la temperatura risale sopra 3°C.
+
 ### Modalità EXTERNAL
 
 In modalità EXTERNAL la pompa segue esclusivamente lo stato di SW1 (segnale esterno da pdc/tControl), ignorando fasce orarie e temperatura.
@@ -207,10 +209,9 @@ La fascia oraria applicata è determinata dalla **media giornaliera** della temp
 ```
 1. Sonda digitale via numero:200        (evento da sonda_temperatura.js)
 2. Lettura HTTP diretta dal Plus 2PM    (fallback se nessun evento per > 1 ora)
-3. Ultima lettura nota                  (anche se vecchia)
-4. Media o massimo odierno              (da letture precedenti della giornata)
-5. Stima da Open-Meteo                  (formula EMA + correzione evaporativa)
-6. Sicurezza assoluta: 15°C             (garantisce 1 ora minima di filtraggio)
+3. Ultima lettura nota                  (valida fino a 2 ore, poi ignorata)
+4. Stima da Open-Meteo                  (formula EMA + correzione evaporativa)
+5. Sicurezza assoluta: 15°C             (garantisce 1 ora minima di filtraggio)
 ```
 
 ### Stima temperatura acqua (Open-Meteo)

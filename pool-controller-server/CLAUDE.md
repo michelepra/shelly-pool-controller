@@ -194,7 +194,7 @@ Stato runtime. Campi chiave:
 | `shouldPumpRunBySchedule(hour, temp)` | true/false per fascia oraria; usa `STATE.activeScheduleMode` |
 | `getModeFromTemp(temp)` | Converte temperatura in codice modo ("A1".."A13") |
 | `setPump(on, source)` | Comanda il relè 0, evita comandi ridondanti |
-| `checkAntifreeze(temp)` | Gestisce ciclo antigelo 5min quando temp < 3°C |
+| `checkAntifreeze(temp)` | Antigelo con temp <= 3°C: ciclo ON di 5 min (`antifreezeDuration`) ogni ora (`antifreezeInterval`, da `STATE.antifreezeLastStart`); in pausa restituisce false e decide la modalità |
 | `checkDateChange()` | Rileva cambio giorno, aggiorna calibrazione, salva modo, resetta statistiche |
 | `updateDailyStats(temp)` | Aggiorna buffer circolare, max/min orari scorrevoli, VC text:200 |
 | `updateVirtualComponent()` | Scrive su text:200 via Text.Set |
@@ -202,7 +202,7 @@ Stato runtime. Campi chiave:
 | `computeEvapRate(Twater,Tair,rh,wind)` | Formula ASHRAE evaporazione [kg/h/m2] |
 | `estimateWaterTemp()` | Stima T acqua da forecast oggi + evaporazione + calibOffset |
 | `estimateForecastWaterTemp(tMax,wind)` | Stima T acqua per domani (previsioni) |
-| `getEffectiveTemp()` | Cascata di fallback: sensore → stima → 15°C |
+| `getEffectiveTemp()` | Cascata di fallback: sensore (se più recente di `maxTempAge` = 2h) → stima meteo → 15°C |
 | `fetchTemperatureOnce(cb)` | Singola HTTP GET al Plus 2PM (Temperature.GetStatus) |
 | `fetchTemperatureWithRetry(onDone)` | Ripete fino a 10 tentativi ogni 2s, poi callback |
 | `fetchTemperature()` | Avvia fetchTemperatureWithRetry se non già in corso |

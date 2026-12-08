@@ -337,23 +337,29 @@ test('lastTemp recente: getEffectiveTemp restituisce lastTemp senza log', () => 
   eq(sim.prints.length, printsBefore, 'nessun log fallback');
 });
 
-test('lastTemp null, todayCurrentTemp presente: usa currentTemp', () => {
+test('lastTemp tra 1h e 2h: ancora valida', () => {
   const sim = createSim({ kv: {}, internetOk: false });
-  sim.STATE.lastTemp         = null;
-  sim.STATE.todayCurrentTemp = 24.5;
-  const t = sim.getEffectiveTemp();
-  eq(t, 24.5, 'usa currentTemp');
-  has(sim.prints, 'fallback: corrente', 'log fallback corrente');
+  sim.STATE.lastTemp     = 24.5;
+  sim.STATE.lastTempTime = Date.now() - 90 * 60000;
+  eq(sim.getEffectiveTemp(), 24.5, 'usa lastTemp di 90 minuti fa');
 });
 
-test('lastTemp e currentTemp null, todayMaxTemp presente: usa maxTemp', () => {
-  const sim = createSim({ kv: {}, internetOk: false });
-  sim.STATE.lastTemp         = null;
-  sim.STATE.todayCurrentTemp = null;
-  sim.STATE.todayMaxTemp     = 27.0;
+test('lastTemp piu\' vecchia di 2h: ignorata (anche current/max odierni), usa stima meteo', () => {
+  const sim = createSim({ kv: {}, internetOk: true });
+  sim.STATE.lastTemp         = 1.5;
+  sim.STATE.lastTempTime     = Date.now() - 2 * 3600000 - 1000;
+  sim.STATE.todayCurrentTemp = 1.5;
+  sim.STATE.todayMaxTemp     = 2.0;
   const t = sim.getEffectiveTemp();
-  eq(t, 27.0, 'usa maxTemp');
-  has(sim.prints, 'fallback: massimo', 'log fallback massimo');
+  ok(t !== 1.5 && t !== 2.0 && t !== 15, 'usa stima meteo, non letture vecchie');
+  has(sim.prints, 'fallback: stima meteo', 'log fallback stima');
+});
+
+test('lastTemp piu\' vecchia di 2h e meteo assente: sicurezza 15', () => {
+  const sim = createSim({ kv: {}, internetOk: false });
+  sim.STATE.lastTemp     = 1.5;
+  sim.STATE.lastTempTime = Date.now() - 2 * 3600000 - 1000;
+  eq(sim.getEffectiveTemp(), 15, 'fallback sicurezza');
 });
 
 test('Tutto null, meteo disponibile: getEffectiveTemp usa stima', () => {
@@ -409,25 +415,66 @@ test('Ready=false: evaluatePump termina senza agire', () => {
 // ─── ANTIGELO ─────────────────────────────────────────────────────────────────
 console.log(B + '\nAntigelo\n' + X);
 
-test('Temperatura sotto soglia (1.5C): antigelo attivato, pompa ON', () => {
-  const sim = createSim({ kv: {}, internetOk: false });
-  sim.STATE.lastTemp         = 1.5;
-  sim.STATE.lastTempTime     = Date.now();
-  sim.STATE.pumpOn           = false;
-  sim.STATE.antifreezeActive = false;
+test('Temperatura sotto soglia (1.5C): ciclo antigelo avviato, pompa ON anche in modo OFF', () => {
+  const sim = createSim({ kv: {}, internetOk: false, pumpMode: 'OFF' });
+  sim.STATE.lastTemp     = 1.5;
+  sim.STATE.lastTempTime = Date.now();
   sim.evaluatePump();
-  ok(sim.STATE.antifreezeActive,  'antifreezeActive = true');
-  ok(sim.STATE.pumpOn === true,   'pompa ON');
-  has(sim.prints, 'ANTIGELO',     'log antigelo');
+  ok(sim.STATE.antifreezeTimer !== null, 'ciclo in corso');
+  ok(sim.STATE.pumpOn === true,          'pompa ON');
+  has(sim.prints, 'ANTIGELO',            'log antigelo');
+  sim.evaluatePump();  // tick 60s durante il ciclo
+  ok(sim.STATE.pumpOn === true,          'resta ON durante il ciclo');
+});
+
+test('Antigelo: dopo 5 min pausa fino a 1h dall\'avvio, poi nuovo ciclo', () => {
+  const sim = createSim({ kv: {}, internetOk: false, pumpMode: 'OFF' });
+  sim.STATE.lastTemp     = 1.5;
+  sim.STATE.lastTempTime = Date.now();
+  sim.evaluatePump();
+  sim.fireOneShots();  // scadenza dei 5 minuti
+  ok(sim.STATE.pumpOn === false,         'fine ciclo: pompa OFF (modo OFF)');
+  eq(sim.STATE.antifreezeTimer, null,    'nessun nuovo ciclo immediato');
+  sim.STATE.antifreezeLastStart = Date.now() - 59 * 60000;
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === false,         'pausa: ancora OFF a 59 minuti');
+  sim.STATE.antifreezeLastStart = Date.now() - 3600000;
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === true,          'dopo 1h: nuovo ciclo, pompa ON');
+  ok(sim.STATE.antifreezeTimer !== null, 'nuovo ciclo in corso');
+});
+
+test('Antigelo in pausa: decide la modalita\' (ON resta acceso)', () => {
+  const sim = createSim({ kv: {}, internetOk: false, pumpMode: 'ON' });
+  sim.STATE.lastTemp            = 1.5;
+  sim.STATE.lastTempTime        = Date.now();
+  sim.STATE.antifreezeLastStart = Date.now() - 10 * 60000;
+  sim.evaluatePump();
+  eq(sim.STATE.antifreezeTimer, null,    'nessun ciclo in pausa');
+  ok(sim.STATE.pumpOn === true,          'pompa ON da modo ON');
+});
+
+test('Temperatura risale sopra soglia durante il ciclo: il ciclo completa i 5 minuti', () => {
+  const sim = createSim({ kv: {}, internetOk: false, pumpMode: 'OFF' });
+  sim.STATE.lastTemp     = 1.5;
+  sim.STATE.lastTempTime = Date.now();
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === true,          'ciclo avviato');
+  sim.STATE.lastTemp = 4.0;
+  sim.evaluatePump();
+  ok(sim.STATE.pumpOn === true,          'pompa ancora ON: ciclo non interrotto');
+  ok(sim.STATE.antifreezeTimer !== null, 'timer ciclo ancora attivo');
+  sim.fireOneShots();  // scadenza dei 5 minuti
+  ok(sim.STATE.pumpOn === false,         'fine ciclo: pompa OFF (modo OFF)');
+  eq(sim.STATE.antifreezeTimer, null,    'nessun nuovo ciclo sopra soglia');
 });
 
 test('Temperatura sopra soglia: antigelo non attivato', () => {
   const sim = createSim({ kv: {}, internetOk: false });
-  sim.STATE.lastTemp         = 10.0;
-  sim.STATE.lastTempTime     = Date.now();
-  sim.STATE.antifreezeActive = false;
+  sim.STATE.lastTemp     = 10.0;
+  sim.STATE.lastTempTime = Date.now();
   sim.evaluatePump();
-  ok(!sim.STATE.antifreezeActive, 'antigelo non attivo');
+  eq(sim.STATE.antifreezeTimer, null, 'antigelo non attivo');
 });
 
 // ─── FASCE ORARIE ─────────────────────────────────────────────────────────────

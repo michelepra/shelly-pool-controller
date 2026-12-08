@@ -115,15 +115,12 @@ Gli ID sono per-tipo: `enum:200` e `text:200` coesistono. Scrittura testo via `T
 
 L'EMA con alpha=0.03 (~8h di costante di tempo) smorza le variazioni rapide della temperatura aria.
 
-### Cascade di fallback temperatura (6 livelli)
+### Cascade di fallback temperatura (3 livelli)
 
 ```
-1. Sensore Plus 2PM via HTTP (fresco, < 1h)
-2. Ultimo valore sensore (anche se stale)
-3. Media oraria scorrevole del giorno (buffer circolare 30 letture)
-4. Max giornaliero osservato
-5. Stima meteo (Open-Meteo + ASHRAE + calibOffset)
-6. Default sicuro: 15°C
+1. Ultimo valore sensore, se più recente di 2h (maxTempAge)
+2. Stima meteo (Open-Meteo + ASHRAE + calibOffset)
+3. Default sicuro: 15°C
 ```
 
 ### Fasce orarie (ottimizzate fotovoltaico, nessun avvio 22:00–08:00)
